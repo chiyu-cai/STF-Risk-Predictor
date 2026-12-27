@@ -615,7 +615,7 @@ with prediction_tab:
         st.info(
             f"Estimated probability of low STF: {low_stf_probability:.2f}%. "
             "Higher predicted probabilities indicate a greater likelihood of "
-            "low-STF status; no fixed clinical decision threshold is applied."
+            "low-STF status."
         )
 
         info_icon = "".join(line.strip() for line in ICONS["info"].splitlines())
