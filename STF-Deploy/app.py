@@ -3,11 +3,12 @@ from typing import Optional
 
 import joblib
 import numpy as np
+import pandas as pd
 import streamlit as st
 
 
 # ============================================================
-# 1. Page configuration
+# 1. Page configuration & model constants
 # ============================================================
 st.set_page_config(
     page_title="Low STF Radiomics Predictor",
@@ -15,6 +16,54 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="collapsed",
 )
+
+# Training-cohort Youden optimal probability cutoff (%) from Table S6 (0.433).
+# Change to 50.0 if you prefer the default 50% classification threshold.
+MODEL_CUTOFF_PROB = 43.3
+
+# Exact 8 radiomics features expected by rf_model.pkl (in training column order)
+FEATURE_SPECS = [
+    (
+        "exponential_ngtdm_Busyness",
+        "exp_ngtdm_Busyness",
+        "Z-score standardized PyRadiomics feature: exponential_ngtdm_Busyness",
+    ),
+    (
+        "logarithm_glcm_ClusterShade",
+        "log_glcm_ClusterShade",
+        "Z-score standardized PyRadiomics feature: logarithm_glcm_ClusterShade",
+    ),
+    (
+        "logarithm_glcm_DifferenceAverage",
+        "log_glcm_DifferenceAverage",
+        "Z-score standardized PyRadiomics feature: logarithm_glcm_DifferenceAverage",
+    ),
+    (
+        "square_glcm_Imc1",
+        "square_glcm_Imc1",
+        "Z-score standardized PyRadiomics feature: square_glcm_Imc1",
+    ),
+    (
+        "squareroot_firstorder_Skewness",
+        "sqrt_firstorder_Skewness",
+        "Z-score standardized PyRadiomics feature: squareroot_firstorder_Skewness",
+    ),
+    (
+        "squareroot_glrlm_ShortRunLowGrayLevelEmphasis",
+        "sqrt_glrlm_ShortRunLowGrayLevel",
+        "Z-score standardized PyRadiomics feature: squareroot_glrlm_ShortRunLowGrayLevelEmphasis",
+    ),
+    (
+        "wavelet_LHL_firstorder_Skewness",
+        "wavelet_LHL_firstorder_Skewness",
+        "Z-score standardized PyRadiomics feature: wavelet_LHL_firstorder_Skewness",
+    ),
+    (
+        "wavelet_LLL_ngtdm_Strength",
+        "wavelet_LLL_ngtdm_Strength",
+        "Z-score standardized PyRadiomics feature: wavelet_LLL_ngtdm_Strength",
+    ),
+]
 
 
 # ============================================================
@@ -404,20 +453,26 @@ def section_heading(
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 
-def find_model_path() -> Path:
-    """Find the radiomics-only random-forest model."""
+def find_asset_path(filename: str) -> Optional[Path]:
+    """Locate a deployment asset in standard repository paths."""
     candidate_directories = (
         SCRIPT_DIR / "STF-Deploy",
         SCRIPT_DIR,
         Path.cwd() / "STF-Deploy",
         Path.cwd(),
     )
-
     for directory in candidate_directories:
-        rf_path = directory / "rf_model.pkl"
-        if rf_path.is_file():
-            return rf_path
+        candidate = directory / filename
+        if candidate.is_file():
+            return candidate
+    return None
 
+
+def find_model_path() -> Path:
+    """Find the radiomics-only random-forest model."""
+    rf_path = find_asset_path("rf_model.pkl")
+    if rf_path is not None:
+        return rf_path
     expected = SCRIPT_DIR / "STF-Deploy" / "rf_model.pkl"
     raise FileNotFoundError(
         f"Could not find rf_model.pkl. Expected location: {expected}"
@@ -445,11 +500,20 @@ except Exception as exc:
     model_error = str(exc)
 
 
-def find_figure() -> Optional[Path]:
-    for path in (SCRIPT_DIR / "Figure.png", Path.cwd() / "Figure.png"):
-        if path.is_file():
-            return path
-    return None
+def build_feature_frame(model, feature_values: dict) -> pd.DataFrame:
+    """Align input values to the exact feature names stored in rf_model.pkl."""
+    if hasattr(model, "feature_names_in_"):
+        expected_cols = list(model.feature_names_in_)
+        if all(col in feature_values for col in expected_cols):
+            return pd.DataFrame(
+                [[feature_values[col] for col in expected_cols]],
+                columns=expected_cols,
+            )
+    ordered_cols = [spec[0] for spec in FEATURE_SPECS]
+    return pd.DataFrame(
+        [[feature_values[col] for col in ordered_cols]],
+        columns=ordered_cols,
+    )
 
 
 # ============================================================
@@ -461,7 +525,7 @@ st.markdown(
         <h1>Radiomics-based Prediction System for Low STF</h1>
         <p>
             A proof-of-concept tool for individualized estimation of low-STF
-            probability using eight quantitative CT radiomics features.
+            probability using eight Z-score standardized routine CT radiomics features.
         </p>
     </header>
     """,
@@ -483,44 +547,31 @@ with prediction_tab:
 
     with st.form("low_stf_prediction_form"):
         section_heading(
-            "Radiomics features",
-            "Enter the eight radiomics features used by the trained random-forest model.",
+            "Radiomics features (Z-score standardized)",
+            "Enter the eight Z-score standardized CT radiomics features used by the trained random-forest model.",
             "waveform",
         )
 
         radiomics_col_1, radiomics_col_2 = st.columns(2, gap="large")
+        input_values = {}
 
         with radiomics_col_1:
-            feat_1 = st.number_input(
-                "exp_ngtdm_Busyness", value=0.0, format="%.6f"
-            )
-            feat_2 = st.number_input(
-                "log_glcm_ClusterShade", value=0.0, format="%.6f"
-            )
-            feat_3 = st.number_input(
-                "log_glcm_DifferenceAverage", value=0.0, format="%.6f"
-            )
-            feat_4 = st.number_input(
-                "square_glcm_Imc1", value=0.0, format="%.6f"
-            )
+            for canonical_name, display_label, help_text in FEATURE_SPECS[:4]:
+                input_values[canonical_name] = st.number_input(
+                    display_label,
+                    value=0.0,
+                    format="%.6f",
+                    help=help_text,
+                )
 
         with radiomics_col_2:
-            feat_5 = st.number_input(
-                "sqrt_firstorder_Skewness", value=0.0, format="%.6f"
-            )
-            feat_6 = st.number_input(
-                "sqrt_glrlm_ShortRunLowGrayLevel",
-                value=0.0,
-                format="%.6f",
-            )
-            feat_7 = st.number_input(
-                "wavelet_LHL_firstorder_Skewness",
-                value=0.0,
-                format="%.6f",
-            )
-            feat_8 = st.number_input(
-                "wavelet_LLL_ngtdm_Strength", value=0.0, format="%.6f"
-            )
+            for canonical_name, display_label, help_text in FEATURE_SPECS[4:]:
+                input_values[canonical_name] = st.number_input(
+                    display_label,
+                    value=0.0,
+                    format="%.6f",
+                    help=help_text,
+                )
 
         run_prediction = st.form_submit_button(
             "Estimate Low STF Probability", use_container_width=True
@@ -531,25 +582,17 @@ with prediction_tab:
             st.error("Prediction is unavailable until rf_model.pkl is loaded.")
         else:
             with st.spinner("Processing radiomics features..."):
-                radiomics_data = np.array(
-                    [[
-                        feat_1,
-                        feat_2,
-                        feat_3,
-                        feat_4,
-                        feat_5,
-                        feat_6,
-                        feat_7,
-                        feat_8,
-                    ]]
+                radiomics_df = build_feature_frame(rf_model, input_values)
+
+                # Class 1 represents low-STF status (STF <= 12.7%).
+                classes = list(getattr(rf_model, "classes_", [0, 1]))
+                pos_index = classes.index(1) if 1 in classes else 1
+                low_stf_prob = float(
+                    rf_model.predict_proba(radiomics_df)[0][pos_index]
                 )
 
-                # The original app treated class 1 as low-STF status.
-                # Keep this behavior unless the model's class definition differs.
-                low_stf_prob = float(rf_model.predict_proba(radiomics_data)[0][1])
-
                 st.session_state["low_stf_prediction"] = {
-                    "probability": low_stf_prob * 100
+                    "probability": low_stf_prob * 100.0
                 }
 
     result = st.session_state.get("low_stf_prediction")
@@ -570,21 +613,20 @@ with prediction_tab:
             value=f"{low_stf_probability:.2f}%",
         )
         st.caption(
-            "Probability generated directly by the radiomics-only random-forest model."
+            "Probability generated directly by the radiomics-only random-forest model "
+            f"(prespecified training-cohort Youden cutoff: {MODEL_CUTOFF_PROB:.1f}%)."
         )
-        st.progress(int(round(low_stf_probability)))
+        st.progress(min(max(int(round(low_stf_probability)), 0), 100))
 
-        # A 50% threshold is retained from the previous interface.
-        # Replace this with the prespecified model cutoff if your manuscript uses another value.
-        if low_stf_probability > 50:
+        if low_stf_probability >= MODEL_CUTOFF_PROB:
             st.warning(
                 "The model classifies this case as higher probability of low STF "
-                f"({low_stf_probability:.2f}%)."
+                f"({low_stf_probability:.2f}% ≥ {MODEL_CUTOFF_PROB:.1f}% cutoff)."
             )
         else:
             st.success(
                 "The model classifies this case as lower probability of low STF "
-                f"({low_stf_probability:.2f}%)."
+                f"({low_stf_probability:.2f}% < {MODEL_CUTOFF_PROB:.1f}% cutoff)."
             )
 
         info_icon = "".join(line.strip() for line in ICONS["info"].splitlines())
@@ -604,7 +646,7 @@ with prediction_tab:
 with methodology_tab:
     section_heading(
         "Methodological framework",
-        "Routine CT radiomics extraction and radiomics-only low-STF prediction",
+        "Routine NR-CT radiomics extraction and radiomics-only low-STF prediction",
         "method",
     )
 
@@ -613,22 +655,22 @@ with methodology_tab:
         <div class="stf-flow">
             <div class="stf-flow-step">
                 <strong>Stage I · Radiomics</strong>
-                <span>Quantitative features extracted from predefined thymic CT slices</span>
+                <span>Eight Z-score standardized features extracted from predefined thymic CT slices</span>
             </div>
             <div class="stf-flow-step">
                 <strong>Stage II · Prediction</strong>
-                <span>Eight selected features entered into the trained random-forest model</span>
+                <span>Random-forest classifier (training AUC = 0.894; external validation AUC = 0.857)</span>
             </div>
             <div class="stf-flow-step">
                 <strong>Output · Low STF</strong>
-                <span>Individualized probability of low-STF status</span>
+                <span>Individualized probability of low-STF status (Youden cutoff = 43.3%)</span>
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    figure_path = find_figure()
+    figure_path = find_asset_path("Figure.png")
     if figure_path is None:
         st.info(
             "Optional: add an updated radiomics-only Figure.png beside this script "
